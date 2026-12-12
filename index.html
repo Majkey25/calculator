@@ -760,6 +760,17 @@
             return { coefficient, scale, value };
         }
 
+        function parseDecimal(token, sign = 1) {
+            const value = sign * Number(token);
+            if (!Number.isFinite(value)) { throw new Error('Invalid number'); }
+            // Limit the input before building a BigInt, including zero-padded literals.
+            if (token.length > 2 * maxDecimalPlaces) { return { value }; }
+            const [mantissa, exponent = 0] = token.split(/e/i);
+            const [whole, fraction = ''] = mantissa.split('.');
+            const coefficient = BigInt(sign) * BigInt(whole + fraction);
+            return decimal(coefficient, fraction.length - Number(exponent), value);
+        }
+
         function divideDecimals(left, right) {
             // A reduced fraction terminates only if its denominator has no prime factors except 2 and 5.
             // The divisor's bit length bounds the decimal places needed to cancel those factors.
@@ -801,16 +812,9 @@
                     position += 1;
                 }
 
-                const token = tokens[position];
-                const value = sign * Number(token);
-                if (!Number.isFinite(value)) { throw new Error('Invalid number'); }
+                const number = parseDecimal(tokens[position], sign);
                 position += 1;
-                // Limit the input before building a BigInt, including zero-padded literals.
-                if (token.length > 2 * maxDecimalPlaces) { return { value }; }
-                const [mantissa, exponent = 0] = token.split(/e/i);
-                const [whole, fraction = ''] = mantissa.split('.');
-                const coefficient = BigInt(sign) * BigInt(whole + fraction);
-                return decimal(coefficient, fraction.length - Number(exponent), value);
+                return number;
             }
 
             function readTerm() {
@@ -988,108 +992,115 @@
             });
         });
 
+        function conversionDecimal(input) {
+            const amount = parseDecimal(input.value);
+            return amount.coefficient === undefined ? parseDecimal(String(amount.value)) : amount;
+        }
+
         function calculateTime() {
-            const distance = parseFloat(document.getElementById('distance').value);
-            const speed = parseFloat(document.getElementById('speed').value);
+            const distance = document.getElementById('distance');
+            const speed = document.getElementById('speed');
             const distanceUnit = document.getElementById('distanceUnit').value;
             const speedUnit = document.getElementById('speedUnit').value;
 
-            if (!Number.isFinite(distance) || !Number.isFinite(speed) || distance < 0 || speed <= 0) {
+            if (!(distance.valueAsNumber >= 0) || !(speed.valueAsNumber > 0)) {
                 document.getElementById('result').innerText = 'Enter valid distance and speed.';
                 return;
             }
 
-            let distanceMeters = distance;
-            let speedMetersPerSecond = speed;
-
-            if (distanceUnit === 'km') { distanceMeters = distance * 1000; }
-            if (speedUnit === 'kmph') { speedMetersPerSecond = speed / 3.6; }
-
-            const timeMilliseconds = Math.round(distanceMeters / speedMetersPerSecond * 1000);
-            if (!Number.isFinite(timeMilliseconds)) {
+            const length = conversionDecimal(distance);
+            const rate = conversionDecimal(speed);
+            // Divide once, in milliseconds. One metre at 1 km/h takes 3600 ms.
+            const shift = rate.scale - length.scale + (distanceUnit === 'km' ? 3 : 0);
+            const numerator = length.coefficient * (speedUnit === 'kmph' ? 3600n : 1000n) * 10n ** BigInt(Math.max(0, shift));
+            const denominator = rate.coefficient * 10n ** BigInt(Math.max(0, -shift));
+            const timeMilliseconds = (numerator + denominator / 2n) / denominator;
+            if (!Number.isFinite(Number(timeMilliseconds))) {
                 document.getElementById('result').innerText = 'Distance or speed is too large.';
                 return;
             }
 
-            const hours = Math.floor(timeMilliseconds / 3600000);
-            const minutes = Math.floor(timeMilliseconds / 60000) % 60;
-            const seconds = Math.floor(timeMilliseconds / 1000) % 60;
-            const milliseconds = timeMilliseconds % 1000;
+            const hours = timeMilliseconds / 3600000n;
+            const minutes = timeMilliseconds / 60000n % 60n;
+            const seconds = timeMilliseconds / 1000n % 60n;
+            const milliseconds = timeMilliseconds % 1000n;
 
             const formatted = `${hours}h ${minutes}m ${seconds}s ${milliseconds}ms`;
             document.getElementById('result').innerText = `Time: ${formatted}`;
         }
 
+        function formatConversion(input, from, to) {
+            const amount = conversionDecimal(input);
+
+            // Keep the input and both offsets in hundredths, with one division after conversion.
+            const divisor = 10n ** BigInt(Math.max(0, amount.scale - 2));
+            const hundredths = amount.coefficient * 10n ** BigInt(Math.max(0, 2 - amount.scale));
+            const denominator = divisor * from.rate;
+            const numerator = (hundredths - from.offset * divisor) * to.rate + to.offset * denominator;
+
+            // Match toFixed(2): ties round away from zero and values >= 1e21 use exponential notation.
+            const sign = numerator < 0n ? '-' : '';
+            const magnitude = numerator < 0n ? -numerator : numerator;
+            const rounded = (magnitude + denominator / 2n) / denominator;
+            if (rounded >= 10n ** 23n) {
+                const value = Number(`${sign}${rounded}e-2`);
+                return Number.isFinite(value) ? String(value) : null;
+            }
+            return `${sign}${rounded / 100n}.${String(rounded % 100n).padStart(2, '0')}`;
+        }
+
         function convertTemperature() {
-            const temperature = parseFloat(document.getElementById('temperature').value);
+            const temperature = document.getElementById('temperature');
             const fromUnit = document.getElementById('tempFrom').value;
             const toUnit = document.getElementById('tempTo').value;
 
-            if (!Number.isFinite(temperature)) {
+            if (!Number.isFinite(temperature.valueAsNumber)) {
                 document.getElementById('tempResult').innerText = 'Enter a temperature value.';
                 return;
             }
 
-            let result = temperature;
-
-            if (fromUnit === 'celsius' && toUnit === 'fahrenheit') {
-                result = (temperature * 9 / 5) + 32;
-            } else if (fromUnit === 'celsius' && toUnit === 'kelvin') {
-                result = temperature + 273.15;
-            } else if (fromUnit === 'fahrenheit' && toUnit === 'celsius') {
-                result = (temperature - 32) * 5 / 9;
-            } else if (fromUnit === 'fahrenheit' && toUnit === 'kelvin') {
-                result = (temperature - 32) * 5 / 9 + 273.15;
-            } else if (fromUnit === 'kelvin' && toUnit === 'celsius') {
-                result = temperature - 273.15;
-            } else if (fromUnit === 'kelvin' && toUnit === 'fahrenheit') {
-                result = (temperature - 273.15) * 9 / 5 + 32;
-            }
-
-            if (!Number.isFinite(result)) {
+            // Relative rates per 5 Celsius degrees, offsets in hundredths at 0 Celsius.
+            const units = {
+                celsius: { rate: 5n, offset: 0n },
+                fahrenheit: { rate: 9n, offset: 3200n },
+                kelvin: { rate: 5n, offset: 27315n },
+            };
+            const result = formatConversion(temperature, units[fromUnit], units[toUnit]);
+            if (result === null) {
                 document.getElementById('tempResult').innerText = 'Temperature is too large.';
                 return;
             }
 
             const formattedUnit = toUnit.charAt(0).toUpperCase() + toUnit.slice(1);
             document.getElementById('tempResult').innerText =
-                `Converted Temperature: ${result.toFixed(2)} ${formattedUnit}`;
+                `Converted Temperature: ${result} ${formattedUnit}`;
         }
 
         function convertWeight() {
-            const weight = parseFloat(document.getElementById('weight').value);
+            const weight = document.getElementById('weight');
             const fromUnit = document.getElementById('weightFrom').value;
             const toUnit = document.getElementById('weightTo').value;
 
-            if (!Number.isFinite(weight) || weight < 0) {
+            if (!Number.isFinite(weight.valueAsNumber) || weight.valueAsNumber < 0) {
                 document.getElementById('weightResult').innerText = 'Enter a weight value.';
                 return;
             }
 
-            let result = weight;
-
-            if (fromUnit === 'kg' && toUnit === 'g') {
-                result = weight * 1000;
-            } else if (fromUnit === 'kg' && toUnit === 'lb') {
-                result = weight * 2.20462;
-            } else if (fromUnit === 'g' && toUnit === 'kg') {
-                result = weight / 1000;
-            } else if (fromUnit === 'g' && toUnit === 'lb') {
-                result = weight * 0.00220462;
-            } else if (fromUnit === 'lb' && toUnit === 'kg') {
-                result = weight / 2.20462;
-            } else if (fromUnit === 'lb' && toUnit === 'g') {
-                result = weight / 0.00220462;
-            }
-
-            if (!Number.isFinite(result)) {
+            // Scale units per kilogram by 100000 to keep the 2.20462 pound factor exact.
+            const units = {
+                kg: { rate: 100_000n, offset: 0n },
+                g: { rate: 100_000_000n, offset: 0n },
+                lb: { rate: 220_462n, offset: 0n },
+            };
+            const result = formatConversion(weight, units[fromUnit], units[toUnit]);
+            if (result === null) {
                 document.getElementById('weightResult').innerText = 'Weight is too large.';
                 return;
             }
 
             const formattedUnit = toUnit.charAt(0).toUpperCase() + toUnit.slice(1);
             document.getElementById('weightResult').innerText =
-                `Converted Weight: ${result.toFixed(2)} ${formattedUnit}`;
+                `Converted Weight: ${result} ${formattedUnit}`;
         }
 
         function convertNumeralSystem() {
