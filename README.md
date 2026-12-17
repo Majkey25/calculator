@@ -25,3 +25,7 @@ In `evaluateExpression`, `readTerm` consumes multiplication and division before 
 With Playwright and Chromium available, run `node --test tests/calculator.test.cjs`. The [tests](tests/calculator.test.cjs) cover keyboard input, touch controls and recovery from division by zero.
 
 [Privacy and terms](legal.html)
+
+## License
+
+Original project code and documentation are available under the [MIT License](LICENSE). Third-party materials retain their own licenses.
